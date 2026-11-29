@@ -48,3 +48,8 @@ android/keystore.properties
 # Local Android release-key backup (never commit)
 /sr-studio-release-keystore.jks
 /sr-studio-release-signing.properties
+
+google-services.json
+
+# Supabase CLI session metadata
+supabase/.temp/

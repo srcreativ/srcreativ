@@ -14,5 +14,11 @@
       "database_id": "cbd5731a-187e-4547-9beb-f6d79b9e65fe",
     },
   ],
+  "kv_namespaces": [
+    {
+      "binding": "RATE_LIMIT",
+      "id": "df3562fb25ab4528bbc2156abc8f6f1e",
+    },
+  ],
   "observability": { "enabled": true, "traces": { "enabled": true } },
 }

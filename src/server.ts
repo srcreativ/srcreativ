@@ -28,7 +28,16 @@ type D1Database = {
   prepare: (query: string) => D1Statement;
 };
 
-type WorkerEnv = { DB?: D1Database };
+type KvNamespace = {
+  get: (key: string) => Promise<string | null>;
+  put: (
+    key: string,
+    value: string,
+    options?: { expirationTtl?: number },
+  ) => Promise<void>;
+};
+
+type WorkerEnv = { DB?: D1Database; RATE_LIMIT?: KvNamespace };
 
 type Tenant = {
   id: string;
@@ -49,6 +58,30 @@ type InquiryPayload = {
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]{2,63}$/;
 const phonePattern = /^\+?[0-9]{7,15}$/;
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+const maxInquiryBodyBytes = 4096;
+
+type RateLimit = { bucket: string; limit: number; windowSeconds: number };
+
+function clientAddress(request: Request): string {
+  const cloudflareAddress = request.headers.get("cf-connecting-ip");
+  if (cloudflareAddress && /^[a-fA-F0-9:.]{3,64}$/.test(cloudflareAddress))
+    return cloudflareAddress;
+  const forwardedAddress = request.headers
+    .get("x-forwarded-for")
+    ?.split(",")[0]
+    ?.trim();
+  if (forwardedAddress && /^[a-fA-F0-9:.]{3,64}$/.test(forwardedAddress))
+    return forwardedAddress;
+  return "unknown";
+}
+
+function rateLimitResponse(windowSeconds: number): Response {
+  return jsonResponse(
+    { error: "Too many requests. Please try again shortly." },
+    429,
+    { "retry-after": String(windowSeconds) },
+  );
+}
 
 function inquiryString(value: unknown, max: number): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -56,14 +89,45 @@ function inquiryString(value: unknown, max: number): string | undefined {
   return trimmed.length > 0 && trimmed.length <= max ? trimmed : undefined;
 }
 
-function jsonResponse(body: unknown, status = 200): Response {
+function jsonResponse(
+  body: unknown,
+  status = 200,
+  additionalHeaders?: HeadersInit,
+): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
+      ...additionalHeaders,
     },
   });
+}
+
+async function enforceRateLimit(
+  request: Request,
+  env: WorkerEnv,
+  rule: RateLimit,
+): Promise<Response | undefined> {
+  // KV is deliberately only a coarse abuse-control layer. Its eventual
+  // consistency means Cloudflare's edge DDoS layer and WAF remain the
+  // authoritative flood protection.
+  if (!env.RATE_LIMIT) return undefined;
+
+  const now = Math.floor(Date.now() / 1000);
+  const windowStart = now - (now % rule.windowSeconds);
+  const key = `v1:${rule.bucket}:${windowStart}:${clientAddress(request)}`;
+  const count = Number((await env.RATE_LIMIT.get(key)) ?? "0");
+  if (!Number.isFinite(count) || count >= rule.limit) {
+    return rateLimitResponse(
+      Math.max(1, windowStart + rule.windowSeconds - now),
+    );
+  }
+
+  await env.RATE_LIMIT.put(key, String(count + 1), {
+    expirationTtl: rule.windowSeconds + 60,
+  });
+  return undefined;
 }
 
 async function handleInquiries(
@@ -96,8 +160,17 @@ async function handleInquiries(
     return new Response(null, { status: 415 });
   }
 
+  const declaredLength = Number(request.headers.get("content-length") ?? "0");
+  if (
+    !Number.isFinite(declaredLength) ||
+    declaredLength > maxInquiryBodyBytes
+  ) {
+    return new Response(null, { status: 413 });
+  }
+
   const raw = await request.text();
-  if (raw.length > 4096) return new Response(null, { status: 413 });
+  if (raw.length > maxInquiryBodyBytes)
+    return new Response(null, { status: 413 });
   let payload: InquiryPayload;
   try {
     payload = JSON.parse(raw) as InquiryPayload;
@@ -262,12 +335,18 @@ function secureResponse(request: Request, response: Response): Response {
   const headers = new Headers(response.headers);
   headers.set("x-content-type-options", "nosniff");
   headers.set("x-frame-options", "DENY");
+  headers.set(
+    "strict-transport-security",
+    "max-age=31536000; includeSubDomains",
+  );
   headers.set("referrer-policy", "strict-origin-when-cross-origin");
+  headers.set("cross-origin-opener-policy", "same-origin");
   headers.set(
     "permissions-policy",
     "camera=(), microphone=(), geolocation=(), payment=()",
   );
   headers.set("cross-origin-resource-policy", "same-origin");
+  headers.set("x-permitted-cross-domain-policies", "none");
   headers.set(
     "content-security-policy",
     "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self' 'unsafe-inline' https://translate.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://translate.google.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://*.supabase.co https://*.google.com https://*.gstatic.com; media-src 'self' https://*.supabase.co; connect-src 'self' https://*.supabase.co https://translate.googleapis.com https://translate.google.com; frame-src 'self' blob: https://translate.google.com;",
@@ -365,24 +444,33 @@ export default {
     try {
       const seo = seoResponse(request);
       if (seo) return secureResponse(request, seo);
-      if (new URL(request.url).pathname === "/api/telemetry") {
-        return secureResponse(request, await handleTelemetry(request));
-      }
       const workerEnv = (env ??
         (
           globalThis as typeof globalThis & {
             __env__?: WorkerEnv;
           }
         ).__env__) as WorkerEnv;
-      if (new URL(request.url).pathname === "/api/public/site-settings") {
+      const url = new URL(request.url);
+      if (url.pathname.startsWith("/api/")) {
+        const rule =
+          url.pathname === "/api/inquiries" && request.method === "POST"
+            ? { bucket: "inquiry", limit: 3, windowSeconds: 600 }
+            : url.pathname === "/api/telemetry"
+              ? { bucket: "telemetry", limit: 30, windowSeconds: 60 }
+              : { bucket: "api", limit: 120, windowSeconds: 60 };
+        const blocked = await enforceRateLimit(request, workerEnv, rule);
+        if (blocked) return secureResponse(request, blocked);
+      }
+      if (url.pathname === "/api/telemetry") {
+        return secureResponse(request, await handleTelemetry(request));
+      }
+      if (url.pathname === "/api/public/site-settings") {
         return secureResponse(
           request,
           await handlePublicSiteSettings(request, workerEnv),
         );
       }
-      if (
-        /^\/api\/inquiries(?:\/status)?$/.test(new URL(request.url).pathname)
-      ) {
+      if (/^\/api\/inquiries(?:\/status)?$/.test(url.pathname)) {
         // Nitro's Cloudflare service loader forwards only the Request to this
         // server entry. Its outer Worker handler exposes bindings here instead.
         return secureResponse(
