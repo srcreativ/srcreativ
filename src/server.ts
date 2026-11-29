@@ -401,10 +401,20 @@ async function handleAdminApi(
     if (request.method === "PUT") {
       if (!request.headers.get("content-type")?.includes("application/json"))
         return new Response(null, { status: 415 });
-      const payload = (await request.json()) as {
+      const declaredLength = Number(
+        request.headers.get("content-length") ?? "0",
+      );
+      if (!Number.isFinite(declaredLength) || declaredLength > 4096)
+        return new Response(null, { status: 413 });
+      let payload: {
         date?: unknown;
         note?: unknown;
       };
+      try {
+        payload = (await request.json()) as { date?: unknown; note?: unknown };
+      } catch {
+        return jsonResponse({ error: "Invalid booking note" }, 400);
+      }
       const date =
         typeof payload.date === "string" && datePattern.test(payload.date)
           ? payload.date
