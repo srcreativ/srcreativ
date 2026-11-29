@@ -21,6 +21,7 @@ type TelemetryPayload = {
 type D1Statement = {
   bind: (...values: unknown[]) => D1Statement;
   first: <T>() => Promise<T | null>;
+  all: <T>() => Promise<{ results: T[] }>;
   run: () => Promise<unknown>;
 };
 
@@ -37,7 +38,12 @@ type KvNamespace = {
   ) => Promise<void>;
 };
 
-type WorkerEnv = { DB?: D1Database; RATE_LIMIT?: KvNamespace };
+type WorkerEnv = {
+  DB?: D1Database;
+  RATE_LIMIT?: KvNamespace;
+  SUPABASE_URL?: string;
+  SUPABASE_PUBLISHABLE_KEY?: string;
+};
 
 type Tenant = {
   id: string;
@@ -53,6 +59,20 @@ type InquiryPayload = {
   location?: unknown;
   services?: unknown;
   message?: unknown;
+};
+
+type AdminIdentity = { id: string; email?: string };
+type AdminContext = { tenant: Tenant; identity: AdminIdentity };
+type InquiryRow = {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  wedding_date: string;
+  location: string;
+  services_json: string;
+  message: string | null;
+  created_at: string;
 };
 
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]{2,63}$/;
@@ -255,6 +275,233 @@ async function resolveTenant(
     .first<Tenant>();
 }
 
+function validDateRange(value: string | null): string | undefined {
+  return value && datePattern.test(value) ? value : undefined;
+}
+
+async function adminContext(
+  request: Request,
+  env: WorkerEnv,
+): Promise<AdminContext | Response> {
+  if (!env.DB || !env.SUPABASE_URL || !env.SUPABASE_PUBLISHABLE_KEY) {
+    console.error("Admin API authentication is not configured");
+    return jsonResponse({ error: "Admin service unavailable" }, 503);
+  }
+
+  const authorization = request.headers.get("authorization");
+  if (!authorization?.startsWith("Bearer ")) {
+    return jsonResponse({ error: "Authentication required" }, 401);
+  }
+
+  const headers = {
+    apikey: env.SUPABASE_PUBLISHABLE_KEY,
+    authorization,
+  };
+  let identity: AdminIdentity;
+  try {
+    const response = await fetch(
+      `${env.SUPABASE_URL.replace(/\/+$/, "")}/auth/v1/user`,
+      { headers, signal: AbortSignal.timeout(10_000) },
+    );
+    if (!response.ok)
+      return jsonResponse({ error: "Authentication required" }, 401);
+    identity = (await response.json()) as AdminIdentity;
+  } catch {
+    return jsonResponse({ error: "Authentication unavailable" }, 503);
+  }
+
+  try {
+    const response = await fetch(
+      `${env.SUPABASE_URL.replace(/\/+$/, "")}/rest/v1/rpc/has_role`,
+      {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ _user_id: identity.id, _role: "admin" }),
+        signal: AbortSignal.timeout(10_000),
+      },
+    );
+    if (!response.ok || (await response.json()) !== true)
+      return jsonResponse({ error: "Admin access required" }, 403);
+  } catch {
+    return jsonResponse({ error: "Authorization unavailable" }, 503);
+  }
+
+  const tenant = await resolveTenant(request, env.DB);
+  if (!tenant) return jsonResponse({ error: "Unknown site" }, 404);
+  return { tenant, identity };
+}
+
+function isAdminContext(value: AdminContext | Response): value is AdminContext {
+  return !(value instanceof Response);
+}
+
+function sanitizeInquiry(row: InquiryRow) {
+  let services: string[] = [];
+  try {
+    const parsed = JSON.parse(row.services_json) as unknown;
+    if (Array.isArray(parsed))
+      services = parsed.filter(
+        (item): item is string => typeof item === "string",
+      );
+  } catch {
+    // A malformed legacy row must not take down the secure inbox.
+  }
+  return { ...row, services };
+}
+
+async function handleAdminApi(
+  request: Request,
+  env: WorkerEnv,
+): Promise<Response> {
+  const context = await adminContext(request, env);
+  if (!isAdminContext(context)) return context;
+  const { tenant } = context;
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const database = env.DB!;
+
+  if (path === "/api/admin/inquiries" && request.method === "GET") {
+    const start = validDateRange(url.searchParams.get("start"));
+    const end = validDateRange(url.searchParams.get("end"));
+    if (
+      (url.searchParams.has("start") && !start) ||
+      (url.searchParams.has("end") && !end)
+    )
+      return jsonResponse({ error: "Invalid date range" }, 400);
+    const statement =
+      start && end
+        ? database
+            .prepare(
+              "SELECT id, name, email, phone, wedding_date, location, services_json, message, created_at FROM inquiries WHERE tenant_id = ? AND wedding_date >= ? AND wedding_date <= ? ORDER BY wedding_date ASC, created_at DESC LIMIT 500",
+            )
+            .bind(tenant.id, start, end)
+        : database
+            .prepare(
+              "SELECT id, name, email, phone, wedding_date, location, services_json, message, created_at FROM inquiries WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 50",
+            )
+            .bind(tenant.id);
+    const { results } = await statement.all<InquiryRow>();
+    return jsonResponse({ inquiries: results.map(sanitizeInquiry) });
+  }
+
+  if (path === "/api/admin/booking-notes") {
+    if (request.method === "GET") {
+      const start = validDateRange(url.searchParams.get("start"));
+      const end = validDateRange(url.searchParams.get("end"));
+      if (!start || !end)
+        return jsonResponse({ error: "A valid date range is required" }, 400);
+      const { results } = await database
+        .prepare(
+          "SELECT event_date, note, updated_at FROM booking_notes_d1 WHERE tenant_id = ? AND event_date >= ? AND event_date <= ? ORDER BY event_date ASC",
+        )
+        .bind(tenant.id, start, end)
+        .all<{ event_date: string; note: string; updated_at: string }>();
+      return jsonResponse({ bookings: results });
+    }
+    if (request.method === "PUT") {
+      if (!request.headers.get("content-type")?.includes("application/json"))
+        return new Response(null, { status: 415 });
+      const payload = (await request.json()) as {
+        date?: unknown;
+        note?: unknown;
+      };
+      const date =
+        typeof payload.date === "string" && datePattern.test(payload.date)
+          ? payload.date
+          : undefined;
+      const note = inquiryString(payload.note, 80);
+      if (!date || !note)
+        return jsonResponse({ error: "Invalid booking note" }, 400);
+      await database
+        .prepare(
+          "INSERT INTO booking_notes_d1 (tenant_id, event_date, note, updated_at) VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ON CONFLICT(tenant_id, event_date) DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at",
+        )
+        .bind(tenant.id, date, note)
+        .run();
+      return new Response(null, {
+        status: 204,
+        headers: { "cache-control": "no-store" },
+      });
+    }
+    return new Response(null, { status: 405 });
+  }
+
+  if (path === "/api/admin/analytics" && request.method === "GET") {
+    const since = new Date(Date.now() - 30 * 864e5).toISOString();
+    const [events, viewCount, inquiryCount] = await Promise.all([
+      database
+        .prepare(
+          "SELECT id, path, language, created_at FROM page_events WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 10000",
+        )
+        .bind(tenant.id)
+        .all<{
+          id: string;
+          path: string;
+          language: string | null;
+          created_at: string;
+        }>(),
+      database
+        .prepare(
+          "SELECT COUNT(*) AS count FROM page_events WHERE tenant_id = ? AND created_at >= ?",
+        )
+        .bind(tenant.id, since)
+        .first<{ count: number | string }>(),
+      database
+        .prepare(
+          "SELECT COUNT(*) AS count FROM inquiries WHERE tenant_id = ? AND created_at >= ?",
+        )
+        .bind(tenant.id, since)
+        .first<{ count: number | string }>(),
+    ]);
+    return jsonResponse({
+      events: events.results,
+      views: Number(viewCount?.count ?? 0),
+      inquiries: Number(inquiryCount?.count ?? 0),
+    });
+  }
+
+  if (path === "/api/admin/site-settings") {
+    if (request.method === "GET") {
+      try {
+        return jsonResponse({
+          settings: JSON.parse(tenant.settings_json) as unknown,
+        });
+      } catch {
+        return jsonResponse({ error: "Stored settings are invalid" }, 503);
+      }
+    }
+    if (request.method === "PUT") {
+      if (!request.headers.get("content-type")?.includes("application/json"))
+        return new Response(null, { status: 415 });
+      const raw = await request.text();
+      if (raw.length > 200_000) return new Response(null, { status: 413 });
+      let payload: { settings?: unknown };
+      try {
+        payload = JSON.parse(raw) as { settings?: unknown };
+      } catch {
+        return jsonResponse({ error: "Invalid settings" }, 400);
+      }
+      if (
+        !payload.settings ||
+        typeof payload.settings !== "object" ||
+        Array.isArray(payload.settings)
+      )
+        return jsonResponse({ error: "Invalid settings" }, 400);
+      await database
+        .prepare("UPDATE tenants SET settings_json = ? WHERE id = ?")
+        .bind(JSON.stringify(payload.settings), tenant.id)
+        .run();
+      return new Response(null, {
+        status: 204,
+        headers: { "cache-control": "no-store" },
+      });
+    }
+    return new Response(null, { status: 405 });
+  }
+
+  return new Response(null, { status: 404 });
+}
+
 async function handlePublicSiteSettings(
   request: Request,
   env: WorkerEnv,
@@ -361,7 +608,10 @@ function secureResponse(request: Request, response: Response): Response {
   });
 }
 
-async function handleTelemetry(request: Request): Promise<Response> {
+async function handleTelemetry(
+  request: Request,
+  env: WorkerEnv,
+): Promise<Response> {
   if (request.method !== "POST") return new Response(null, { status: 405 });
   if (!request.headers.get("content-type")?.includes("application/json"))
     return new Response(null, { status: 415 });
@@ -377,6 +627,16 @@ async function handleTelemetry(request: Request): Promise<Response> {
       typeof payload.detail === "string"
         ? payload.detail.slice(0, 240)
         : undefined;
+    if (env.DB && name === "page_view") {
+      const tenant = await resolveTenant(request, env.DB);
+      if (tenant) {
+        await env.DB.prepare(
+          "INSERT INTO page_events (id, tenant_id, path, language) VALUES (?, ?, ?, ?)",
+        )
+          .bind(crypto.randomUUID(), tenant.id, path, detail ?? null)
+          .run();
+      }
+    }
     console.log(
       JSON.stringify({
         event: "client_telemetry",
@@ -462,7 +722,10 @@ export default {
         if (blocked) return secureResponse(request, blocked);
       }
       if (url.pathname === "/api/telemetry") {
-        return secureResponse(request, await handleTelemetry(request));
+        return secureResponse(
+          request,
+          await handleTelemetry(request, workerEnv),
+        );
       }
       if (url.pathname === "/api/public/site-settings") {
         return secureResponse(
@@ -476,6 +739,12 @@ export default {
         return secureResponse(
           request,
           await handleInquiries(request, workerEnv),
+        );
+      }
+      if (url.pathname.startsWith("/api/admin/")) {
+        return secureResponse(
+          request,
+          await handleAdminApi(request, workerEnv),
         );
       }
       const handler = await getServerEntry();

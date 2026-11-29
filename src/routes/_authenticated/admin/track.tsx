@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { Analytics } from "../admin";
 import { SITE } from "@/lib/site-config";
-import { supabase } from "@/integrations/supabase/client";
+import { adminApi } from "@/lib/admin-api";
 
 export const Route = createFileRoute("/_authenticated/admin/track")({
   head: () => ({
@@ -18,27 +18,16 @@ function TrackingPage() {
   const { data = { events: [], views: 0, inquiries: 0 } } = useQuery({
     queryKey: ["visitor-event-stream"],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("page_views")
-        .select("id, created_at, path, language, referrer")
-        .order("created_at", { ascending: false })
-        .limit(12);
-      if (error) throw error;
-      const since = new Date(Date.now() - 30 * 864e5).toISOString();
-      const [{ count: views, error: viewsError }, { count: inquiries, error: inquiriesError }] =
-        await Promise.all([
-          supabase
-            .from("page_views")
-            .select("*", { count: "exact", head: true })
-            .gte("created_at", since),
-          supabase
-            .from("inquiries")
-            .select("*", { count: "exact", head: true })
-            .gte("created_at", since),
-        ]);
-      if (viewsError || inquiriesError)
-        throw viewsError ?? inquiriesError;
-      return { events: data ?? [], views: views ?? 0, inquiries: inquiries ?? 0 };
+      return adminApi<{
+        events: {
+          id: string;
+          created_at: string;
+          path: string;
+          language: string | null;
+        }[];
+        views: number;
+        inquiries: number;
+      }>("/api/admin/analytics");
     },
     refetchInterval: 30_000,
   });
@@ -79,7 +68,6 @@ function TrackingPage() {
                 <th className="px-4 py-3">Route</th>
                 <th className="px-4 py-3">Event</th>
                 <th className="px-4 py-3">Language</th>
-                <th className="px-4 py-3">Referrer</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
@@ -106,15 +94,12 @@ function TrackingPage() {
                     </span>
                   </td>
                   <td className="px-4 py-3">{event.language || "Unknown"}</td>
-                  <td className="max-w-48 truncate px-4 py-3 text-muted-foreground">
-                    {event.referrer || "Direct"}
-                  </td>
                 </tr>
               ))}
               {!events.length && (
                 <tr>
                   <td
-                    colSpan={6}
+                    colSpan={5}
                     className="px-4 py-8 text-center text-muted-foreground"
                   >
                     No visitor events have been recorded yet.

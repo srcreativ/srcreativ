@@ -38,6 +38,7 @@ import {
   MessageSquare,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { adminApi } from "@/lib/admin-api";
 import type { Database } from "@/integrations/supabase/types";
 import { AppInstallPrompt } from "@/components/AppInstallPrompt";
 import { SITE } from "@/lib/site-config";
@@ -140,7 +141,11 @@ function Admin() {
             title="Open public website"
             className="inline-flex size-10 shrink-0 items-center justify-center rounded-xl border border-primary/20 bg-card/60 p-1.5 transition-colors hover:border-primary/60"
           >
-            <img src="/sr-studio-mark.svg" alt="SR Studio" className="size-full" />
+            <img
+              src="/sr-studio-mark.svg"
+              alt="SR Studio"
+              className="size-full"
+            />
           </Link>
           <div className="flex min-w-0 items-center gap-1 sm:gap-2">
             <nav
@@ -225,14 +230,14 @@ function MobileAdminTools() {
   const [open, setOpen] = useState(true);
   const isNativeAndroid =
     typeof window !== "undefined" &&
-    Boolean(
-      (window as Window & { SRStudioAndroid?: unknown }).SRStudioAndroid,
-    );
+    Boolean((window as Window & { SRStudioAndroid?: unknown }).SRStudioAndroid);
 
   const checkForUpdates = () => {
-    const bridge = (window as Window & {
-      SRStudioAndroid?: { checkForUpdates: () => void };
-    }).SRStudioAndroid;
+    const bridge = (
+      window as Window & {
+        SRStudioAndroid?: { checkForUpdates: () => void };
+      }
+    ).SRStudioAndroid;
     if (!bridge) return;
     bridge.checkForUpdates();
   };
@@ -335,8 +340,14 @@ function InquiryAlerts() {
           const body = "Open the admin panel to review it.";
           qc.invalidateQueries({ queryKey: ["inquiries"] });
           qc.invalidateQueries({ queryKey: ["analytics"] });
-          toast.success(title, { description: body, icon: <BellRing className="h-4 w-4" /> });
-          if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+          toast.success(title, {
+            description: body,
+            icon: <BellRing className="h-4 w-4" />,
+          });
+          if (
+            typeof Notification !== "undefined" &&
+            Notification.permission === "granted"
+          ) {
             new Notification(title, { body, icon: "/sr-studio-mark.svg" });
           }
         }
@@ -361,15 +372,9 @@ export function SiteEditor() {
   const qc = useQueryClient();
   const { data, isLoading } = useQuery({
     queryKey: ["site-settings"],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("site_settings")
-        .select("data")
-        .eq("id", "default")
-        .maybeSingle();
-      if (error) throw error;
-      return data?.data;
-    },
+    queryFn: async () =>
+      (await adminApi<{ settings: unknown }>("/api/admin/site-settings"))
+        .settings,
     retry: false,
   });
   const [draft, setDraft] = useState<SiteSettings>(DEFAULT_SITE_SETTINGS);
@@ -401,23 +406,21 @@ export function SiteEditor() {
 
   const save = async () => {
     setSaving(true);
-    const { error } = await supabase.from("site_settings").upsert(
-      {
-        id: "default",
-        data: draft,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "id" },
-    );
-    setSaving(false);
-    if (error) {
-      toast.error(error.message);
-      return;
+    try {
+      await adminApi<void>("/api/admin/site-settings", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ settings: draft }),
+      });
+      setLastLoaded(JSON.stringify(draft));
+      qc.invalidateQueries({ queryKey: ["site-settings"] });
+      qc.invalidateQueries({ queryKey: ["public-site-settings"] });
+      toast.success("Website changes published");
+    } catch (error) {
+      toast.error((error as Error).message);
+    } finally {
+      setSaving(false);
     }
-    setLastLoaded(JSON.stringify(draft));
-    qc.invalidateQueries({ queryKey: ["site-settings"] });
-    qc.invalidateQueries({ queryKey: ["public-site-settings"] });
-    toast.success("Website changes published");
   };
 
   const restoreDefaults = async () => {
@@ -892,15 +895,9 @@ export function SocialLinksEditor() {
   const qc = useQueryClient();
   const { data, isLoading } = useQuery({
     queryKey: ["site-settings-social-links"],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("site_settings")
-        .select("data")
-        .eq("id", "default")
-        .maybeSingle();
-      if (error) throw error;
-      return data?.data;
-    },
+    queryFn: async () =>
+      (await adminApi<{ settings: unknown }>("/api/admin/site-settings"))
+        .settings,
     retry: false,
   });
   const [links, setLinks] = useState<{ label: string; url: string }[]>([]);
@@ -936,25 +933,28 @@ export function SocialLinksEditor() {
     }
     const settings = siteSettingsFrom(data);
     setSaving(true);
-    const { error } = await supabase.from("site_settings").upsert(
-      {
-        id: "default",
-        data: {
-          ...settings,
-          footer: { ...settings.footer, socialLinks: cleaned },
-        },
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "id" },
-    );
-    setSaving(false);
-    if (error) return toast.error(error.message);
-    setLinks(cleaned);
-    setLoaded(JSON.stringify(cleaned));
-    qc.invalidateQueries({ queryKey: ["site-settings"] });
-    qc.invalidateQueries({ queryKey: ["site-settings-social-links"] });
-    qc.invalidateQueries({ queryKey: ["public-site-settings"] });
-    toast.success("Footer links published");
+    try {
+      await adminApi<void>("/api/admin/site-settings", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          settings: {
+            ...settings,
+            footer: { ...settings.footer, socialLinks: cleaned },
+          },
+        }),
+      });
+      setLinks(cleaned);
+      setLoaded(JSON.stringify(cleaned));
+      qc.invalidateQueries({ queryKey: ["site-settings"] });
+      qc.invalidateQueries({ queryKey: ["site-settings-social-links"] });
+      qc.invalidateQueries({ queryKey: ["public-site-settings"] });
+      toast.success("Footer links published");
+    } catch (error) {
+      toast.error((error as Error).message);
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -1073,15 +1073,9 @@ export function ThemeMediaStudio() {
   const qc = useQueryClient();
   const { data, isLoading } = useQuery({
     queryKey: ["site-settings-theme-media"],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("site_settings")
-        .select("data")
-        .eq("id", "default")
-        .maybeSingle();
-      if (error) throw error;
-      return data?.data;
-    },
+    queryFn: async () =>
+      (await adminApi<{ settings: unknown }>("/api/admin/site-settings"))
+        .settings,
     retry: false,
   });
   const [draft, setDraft] = useState(() => siteSettingsFrom(null));
@@ -1127,19 +1121,22 @@ export function ThemeMediaStudio() {
     );
   const save = async () => {
     setSaving(true);
-    const { error } = await supabase
-      .from("site_settings")
-      .upsert(
-        { id: "default", data: draft, updated_at: new Date().toISOString() },
-        { onConflict: "id" },
-      );
-    setSaving(false);
-    if (error) return toast.error(error.message);
-    setLoaded(JSON.stringify(draft));
-    qc.invalidateQueries({ queryKey: ["site-settings"] });
-    qc.invalidateQueries({ queryKey: ["public-site-settings"] });
-    qc.invalidateQueries({ queryKey: ["site-settings-theme-media"] });
-    toast.success("Theme and landing-page media published");
+    try {
+      await adminApi<void>("/api/admin/site-settings", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ settings: draft }),
+      });
+      setLoaded(JSON.stringify(draft));
+      qc.invalidateQueries({ queryKey: ["site-settings"] });
+      qc.invalidateQueries({ queryKey: ["public-site-settings"] });
+      qc.invalidateQueries({ queryKey: ["site-settings-theme-media"] });
+      toast.success("Theme and landing-page media published");
+    } catch (error) {
+      toast.error((error as Error).message);
+    } finally {
+      setSaving(false);
+    }
   };
   const upload = async (slot: string, file: File) => {
     const kind = MEDIA_SLOTS.find(([key]) => key === slot)?.[2];
@@ -1219,7 +1216,10 @@ export function ThemeMediaStudio() {
             >
               <summary className="flex cursor-pointer list-none items-center justify-between text-lg font-light [&::-webkit-details-marker]:hidden [&::marker]:content-none">
                 Theme controls
-                <ChevronDown aria-hidden="true" className="size-4 transition-transform group-open:rotate-180" />
+                <ChevronDown
+                  aria-hidden="true"
+                  className="size-4 transition-transform group-open:rotate-180"
+                />
               </summary>
               <div className="mt-5 grid gap-4 sm:grid-cols-2">
                 {(
@@ -1305,7 +1305,10 @@ export function ThemeMediaStudio() {
             >
               <summary className="flex cursor-pointer list-none items-center justify-between text-lg font-light [&::-webkit-details-marker]:hidden [&::marker]:content-none">
                 Section order
-                <ChevronDown aria-hidden="true" className="size-4 transition-transform group-open:rotate-180" />
+                <ChevronDown
+                  aria-hidden="true"
+                  className="size-4 transition-transform group-open:rotate-180"
+                />
               </summary>
               <p className="mt-2 text-sm text-muted-foreground">
                 Drag a row to rearrange the public landing page.
@@ -1355,7 +1358,10 @@ export function ThemeMediaStudio() {
             >
               <summary className="flex cursor-pointer list-none items-center justify-between text-lg font-light [&::-webkit-details-marker]:hidden [&::marker]:content-none">
                 Landing-page media
-                <ChevronDown aria-hidden="true" className="size-4 transition-transform group-open:rotate-180" />
+                <ChevronDown
+                  aria-hidden="true"
+                  className="size-4 transition-transform group-open:rotate-180"
+                />
               </summary>
               <p className="mt-2 text-sm text-muted-foreground">
                 Upload JPG, PNG, WebP, SVG, MP4, or WebM files. Video and image
@@ -2320,19 +2326,21 @@ export function Analytics() {
   const { data } = useQuery({
     queryKey: ["analytics"],
     queryFn: async () => {
-      const since = new Date(Date.now() - 30 * 864e5).toISOString();
-      const { data } = await supabase
-        .from("page_views")
-        .select("created_at, language, referrer")
-        .gte("created_at", since)
-        .limit(10000);
-      const { count: inq } = await supabase
-        .from("inquiries")
-        .select("*", { count: "exact", head: true });
-      const { count: imgs } = await supabase
-        .from("gallery_images")
-        .select("*", { count: "exact", head: true });
-      return { views: data ?? [], inq: inq ?? 0, imgs: imgs ?? 0 };
+      const [analytics, gallery] = await Promise.all([
+        adminApi<{
+          events: { created_at: string; language: string | null }[];
+          inquiries: number;
+        }>("/api/admin/analytics"),
+        supabase
+          .from("gallery_images")
+          .select("*", { count: "exact", head: true }),
+      ]);
+      if (gallery.error) throw gallery.error;
+      return {
+        views: analytics.events,
+        inq: analytics.inquiries,
+        imgs: gallery.count ?? 0,
+      };
     },
   });
   const views = data?.views ?? [];
@@ -2963,12 +2971,19 @@ export function Inquiries() {
     queryKey: ["inquiries"],
     queryFn: async () =>
       (
-        await supabase
-          .from("inquiries")
-          .select("*")
-          .order("created_at", { ascending: false })
-          .limit(50)
-      ).data ?? [],
+        await adminApi<{
+          inquiries: Array<{
+            id: string;
+            name: string;
+            email: string;
+            phone: string;
+            wedding_date: string;
+            location: string;
+            services: string[];
+            message: string | null;
+          }>;
+        }>("/api/admin/inquiries")
+      ).inquiries,
   });
   return (
     <section>

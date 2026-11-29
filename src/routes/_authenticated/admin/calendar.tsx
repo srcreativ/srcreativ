@@ -11,8 +11,8 @@ import {
 import { useState } from "react";
 import { CalendarDays, ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { toast } from "sonner";
-import { supabase } from "@/integrations/supabase/client";
 import { SITE } from "@/lib/site-config";
+import { adminApi } from "@/lib/admin-api";
 
 export const Route = createFileRoute("/_authenticated/admin/calendar")({
   head: () => ({
@@ -33,41 +33,33 @@ function BookingCalendar() {
   const end = format(endOfMonth(month), "yyyy-MM-dd");
   const { data: bookings = [] } = useQuery({
     queryKey: ["booking-notes", start],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("booking_notes")
-        .select("*")
-        .gte("event_date", start)
-        .lte("event_date", end);
-      if (error) throw error;
-      return data ?? [];
-    },
+    queryFn: async () =>
+      (
+        await adminApi<{ bookings: { event_date: string; note: string }[] }>(
+          `/api/admin/booking-notes?start=${start}&end=${end}`,
+        )
+      ).bookings,
   });
   const { data: inquiries = [] } = useQuery({
     queryKey: ["calendar-inquiries", start],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("inquiries")
-        .select("id, name, wedding_date")
-        .gte("wedding_date", start)
-        .lte("wedding_date", end);
-      if (error) throw error;
-      return data ?? [];
-    },
+    queryFn: async () =>
+      (
+        await adminApi<{
+          inquiries: { id: string; name: string; wedding_date: string }[];
+        }>(`/api/admin/inquiries?start=${start}&end=${end}`)
+      ).inquiries,
   });
   const saveBooking = async (date: string, note: string) => {
-    const { error } = await supabase
-      .from("booking_notes")
-      .upsert(
-        {
-          event_date: date,
-          note: note.trim(),
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "event_date" },
-      );
-    if (error) toast.error(error.message);
-    else qc.invalidateQueries({ queryKey: ["booking-notes"] });
+    try {
+      await adminApi<void>("/api/admin/booking-notes", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ date, note: note.trim() }),
+      });
+      qc.invalidateQueries({ queryKey: ["booking-notes"] });
+    } catch (error) {
+      toast.error((error as Error).message);
+    }
   };
   const first = startOfMonth(month);
   const last = endOfMonth(month);
