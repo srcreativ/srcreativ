@@ -28,6 +28,7 @@ import androidx.work.PeriodicWorkRequest;
 import androidx.work.WorkManager;
 
 import com.getcapacitor.BridgeActivity;
+import com.google.firebase.messaging.FirebaseMessaging;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -52,6 +53,17 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void checkForUpdates() {
             checkForGithubUpdate(true);
+        }
+
+        /** Called by the authenticated web UI; the JWT is never stored on disk. */
+        @JavascriptInterface
+        public void registerPushToken(String accessToken) {
+            if (accessToken == null || accessToken.length() < 20 || accessToken.length() > 4096) return;
+            FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task -> {
+                if (task.isSuccessful() && task.getResult() != null) {
+                    registerPushTokenWithWorker(task.getResult(), accessToken);
+                }
+            });
         }
     }
 
@@ -116,6 +128,31 @@ public class MainActivity extends BridgeActivity {
         webView.getSettings().setUseWideViewPort(false);
         webView.getSettings().setLoadWithOverviewMode(false);
         webView.addJavascriptInterface(new AndroidUpdateBridge(), "SRStudioAndroid");
+    }
+
+    private void registerPushTokenWithWorker(String token, String accessToken) {
+        updateExecutor.execute(() -> {
+            HttpURLConnection connection = null;
+            try {
+                connection = (HttpURLConnection) new URL(
+                    "https://srcreativ.srcreativ92.workers.dev/api/admin/push-token"
+                ).openConnection();
+                connection.setRequestMethod("POST");
+                connection.setConnectTimeout(8000);
+                connection.setReadTimeout(8000);
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Content-Type", "application/json");
+                connection.setRequestProperty("Authorization", "Bearer " + accessToken);
+                byte[] body = ("{\"token\":\"" + token.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                connection.getOutputStream().write(body);
+                connection.getResponseCode();
+            } catch (Exception ignored) {
+                // A later authenticated session will retry registration.
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+        });
     }
 
     private void checkForGithubUpdate(boolean initiatedByUser) {

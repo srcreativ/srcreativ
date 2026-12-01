@@ -77,8 +77,11 @@ public final class InquiryPollWorker extends Worker {
         }
     }
 
-    private void showNotification() {
-        Context context = getApplicationContext();
+    void showNotification() {
+        showInquiryNotification(getApplicationContext());
+    }
+
+    static void showInquiryNotification(Context context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
             && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) return;

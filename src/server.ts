@@ -12,6 +12,10 @@ type ServerEntry = {
   ) => Promise<Response> | Response;
 };
 
+type WorkerExecutionContext = {
+  waitUntil: (promise: Promise<unknown>) => void;
+};
+
 type TelemetryPayload = {
   name?: unknown;
   path?: unknown;
@@ -43,6 +47,7 @@ type WorkerEnv = {
   RATE_LIMIT?: KvNamespace;
   SUPABASE_URL?: string;
   SUPABASE_PUBLISHABLE_KEY?: string;
+  FCM_SERVICE_ACCOUNT?: string;
 };
 
 type Tenant = {
@@ -79,6 +84,13 @@ const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]{2,63}$/;
 const phonePattern = /^\+?[0-9]{7,15}$/;
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 const maxInquiryBodyBytes = 4096;
+
+type FcmServiceAccount = {
+  project_id: string;
+  client_email: string;
+  private_key: string;
+  token_uri?: string;
+};
 
 type RateLimit = { bucket: string; limit: number; windowSeconds: number };
 
@@ -150,9 +162,124 @@ async function enforceRateLimit(
   return undefined;
 }
 
+function base64Url(value: ArrayBuffer | Uint8Array | string): string {
+  const bytes =
+    typeof value === "string"
+      ? new TextEncoder().encode(value)
+      : new Uint8Array(value);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+async function firebaseAccessToken(
+  account: FcmServiceAccount,
+): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const header = base64Url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const claims = base64Url(
+    JSON.stringify({
+      iss: account.client_email,
+      scope: "https://www.googleapis.com/auth/firebase.messaging",
+      aud: account.token_uri ?? "https://oauth2.googleapis.com/token",
+      iat: now,
+      exp: now + 3600,
+    }),
+  );
+  const signingInput = `${header}.${claims}`;
+  const der = Uint8Array.from(
+    atob(account.private_key.replace(/-----[^-]+-----|\s/g, "")),
+    (character) => character.charCodeAt(0),
+  );
+  const key = await crypto.subtle.importKey(
+    "pkcs8",
+    der,
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const signature = await crypto.subtle.sign(
+    "RSASSA-PKCS1-v1_5",
+    key,
+    new TextEncoder().encode(signingInput),
+  );
+  const response = await fetch(
+    account.token_uri ?? "https://oauth2.googleapis.com/token",
+    {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        assertion: `${signingInput}.${base64Url(signature)}`,
+      }),
+      signal: AbortSignal.timeout(10_000),
+    },
+  );
+  if (!response.ok)
+    throw new Error(`Firebase OAuth failed: ${response.status}`);
+  const payload = (await response.json()) as { access_token?: unknown };
+  if (typeof payload.access_token !== "string")
+    throw new Error("Firebase OAuth returned no token");
+  return payload.access_token;
+}
+
+async function sendInquiryPush(
+  env: WorkerEnv,
+  tenantId: string,
+): Promise<void> {
+  if (!env.DB || !env.FCM_SERVICE_ACCOUNT) return;
+  let account: FcmServiceAccount;
+  try {
+    account = JSON.parse(env.FCM_SERVICE_ACCOUNT) as FcmServiceAccount;
+    if (!account.project_id || !account.client_email || !account.private_key)
+      return;
+  } catch {
+    console.error("FCM_SERVICE_ACCOUNT is invalid JSON");
+    return;
+  }
+  const { results: tokens } = await env.DB.prepare(
+    "SELECT token FROM push_tokens WHERE tenant_id = ?",
+  )
+    .bind(tenantId)
+    .all<{ token: string }>();
+  if (!tokens.length) return;
+  const accessToken = await firebaseAccessToken(account);
+  await Promise.all(
+    tokens.map(async ({ token }) => {
+      const response = await fetch(
+        `https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${accessToken}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            message: {
+              token,
+              notification: {
+                title: "New SR Studio inquiry",
+                body: "Open SR Studio Admin to review it.",
+              },
+              data: { path: "/admin/inbox", type: "inquiry" },
+              android: { priority: "high" },
+            },
+          }),
+          signal: AbortSignal.timeout(10_000),
+        },
+      );
+      if (!response.ok) console.error(`FCM send failed: ${response.status}`);
+    }),
+  );
+}
+
 async function handleInquiries(
   request: Request,
   env: WorkerEnv,
+  ctx?: WorkerExecutionContext,
 ): Promise<Response> {
   if (!env.DB)
     return jsonResponse({ error: "Inquiry service unavailable" }, 503);
@@ -250,6 +377,7 @@ async function handleInquiries(
       message,
     )
     .run();
+  if (ctx) ctx.waitUntil(sendInquiryPush(env, tenant.id));
   return jsonResponse({ id }, 201);
 }
 
@@ -382,6 +510,33 @@ async function handleAdminApi(
             .bind(tenant.id);
     const { results } = await statement.all<InquiryRow>();
     return jsonResponse({ inquiries: results.map(sanitizeInquiry) });
+  }
+
+  if (path === "/api/admin/push-token" && request.method === "POST") {
+    if (!request.headers.get("content-type")?.includes("application/json"))
+      return new Response(null, { status: 415 });
+    const length = Number(request.headers.get("content-length") ?? "0");
+    if (!Number.isFinite(length) || length > 4096)
+      return new Response(null, { status: 413 });
+    let payload: { token?: unknown };
+    try {
+      payload = (await request.json()) as { token?: unknown };
+    } catch {
+      return jsonResponse({ error: "Invalid push token" }, 400);
+    }
+    const token = inquiryString(payload.token, 4096);
+    if (!token || !/^[A-Za-z0-9:_-]+$/.test(token))
+      return jsonResponse({ error: "Invalid push token" }, 400);
+    await database
+      .prepare(
+        "INSERT INTO push_tokens (token, tenant_id, updated_at) VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ON CONFLICT(token) DO UPDATE SET tenant_id = excluded.tenant_id, updated_at = excluded.updated_at",
+      )
+      .bind(token, tenant.id)
+      .run();
+    return new Response(null, {
+      status: 204,
+      headers: { "cache-control": "no-store" },
+    });
   }
 
   if (path === "/api/admin/booking-notes") {
@@ -748,7 +903,11 @@ export default {
         // server entry. Its outer Worker handler exposes bindings here instead.
         return secureResponse(
           request,
-          await handleInquiries(request, workerEnv),
+          await handleInquiries(
+            request,
+            workerEnv,
+            ctx as WorkerExecutionContext,
+          ),
         );
       }
       if (url.pathname.startsWith("/api/admin/")) {

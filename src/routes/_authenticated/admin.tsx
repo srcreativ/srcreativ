@@ -124,6 +124,20 @@ function Admin() {
         .data === true,
   });
 
+  useEffect(() => {
+    if (!isAdmin) return;
+    const bridge = (
+      window as Window & {
+        SRStudioAndroid?: { registerPushToken: (accessToken: string) => void };
+      }
+    ).SRStudioAndroid;
+    if (!bridge) return;
+    void supabase.auth.getSession().then(({ data }) => {
+      if (data.session?.access_token)
+        bridge.registerPushToken(data.session.access_token);
+    });
+  }, [isAdmin]);
+
   const signOut = async () => {
     await qc.cancelQueries();
     qc.clear();
