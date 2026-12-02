@@ -1,5 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { SiteEditor, SocialLinksEditor, ThemeMediaStudio } from "../admin";
+import {
+  MobileAdminTools,
+  SiteEditor,
+  SocialLinksEditor,
+  ThemeMediaStudio,
+} from "../admin";
 import { SITE } from "@/lib/site-config";
 
 export const Route = createFileRoute("/_authenticated/admin/edit")({
@@ -15,6 +20,7 @@ export const Route = createFileRoute("/_authenticated/admin/edit")({
 function EditPage() {
   return (
     <div className="space-y-8">
+      <MobileAdminTools />
       <SiteEditor />
       <SocialLinksEditor />
       <ThemeMediaStudio />

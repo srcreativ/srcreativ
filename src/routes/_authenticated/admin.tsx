@@ -222,7 +222,6 @@ function Admin() {
         ) : (
           <>
             <InquiryAlerts />
-            <MobileAdminTools />
             <Outlet />
           </>
         )}
@@ -231,7 +230,7 @@ function Admin() {
   );
 }
 
-function MobileAdminTools() {
+export function MobileAdminTools() {
   const [permission, setPermission] = useState<
     NotificationPermission | "unsupported"
   >(

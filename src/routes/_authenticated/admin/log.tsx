@@ -3,7 +3,14 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Download } from "lucide-react";
 import { SITE } from "@/lib/site-config";
-import { supabase } from "@/integrations/supabase/client";
+import { adminApi } from "@/lib/admin-api";
+
+type VisitorEvent = {
+  id: string;
+  created_at: string;
+  path: string;
+  language: string | null;
+};
 
 export const Route = createFileRoute("/_authenticated/admin/log")({
   head: () => ({
@@ -17,23 +24,20 @@ export const Route = createFileRoute("/_authenticated/admin/log")({
 
 function LogsPage() {
   const [query, setQuery] = useState("");
-  const { data: views = [] } = useQuery({
+  const { data: views = [], isError, error } = useQuery({
     queryKey: ["audit-log-events"],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("page_views")
-        .select("id, created_at, path, language, referrer")
-        .order("created_at", { ascending: false })
-        .limit(100);
-      if (error) throw error;
-      return data ?? [];
+      const response = await adminApi<{ events: VisitorEvent[] }>(
+        "/api/admin/analytics",
+      );
+      return response.events;
     },
   });
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase();
     if (!term) return views;
     return views.filter((view) =>
-      [view.path, view.language, view.referrer, view.id]
+      [view.path, view.language, view.id]
         .filter(Boolean)
         .join(" ")
         .toLowerCase()
@@ -77,6 +81,13 @@ function LogsPage() {
           />
         </div>
         <div className="mt-6 overflow-hidden rounded-2xl border border-[#d8b76c]/25 bg-card">
+          {isError && (
+            <p className="border-b border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">
+              {error instanceof Error
+                ? error.message
+                : "Visitor events could not be loaded."}
+            </p>
+          )}
           {filtered.map((view) => (
             <article
               key={view.id}
@@ -102,7 +113,7 @@ function LogsPage() {
               <div className="mt-3 flex flex-wrap justify-between gap-3 text-xs text-muted-foreground">
                 <span>Language: {view.language || "Unknown"}</span>
                 <span className="rounded border border-border px-2 py-1 font-mono">
-                  {view.referrer || "Direct visit"}
+                  D1 event record
                 </span>
               </div>
             </article>
