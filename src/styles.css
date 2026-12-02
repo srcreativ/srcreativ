@@ -193,6 +193,18 @@
   color: var(--primary);
 }
 
+/* Google Translate injects its own top banner after a language is selected.
+   The site already provides its own language control, so keep translation
+   active without allowing that third-party toolbar to move the page. */
+.goog-te-banner-frame.skiptranslate,
+iframe.goog-te-banner-frame {
+  display: none !important;
+}
+
+body {
+  top: 0 !important;
+}
+
 /* Native WebView: preserve the full design, but use the phone's width for
    administration controls instead of allowing a desktop icon rail to clip. */
 @media (max-width: 640px) {

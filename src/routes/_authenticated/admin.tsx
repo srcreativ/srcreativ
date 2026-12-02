@@ -2337,20 +2337,20 @@ export function Analytics() {
   const { data } = useQuery({
     queryKey: ["analytics"],
     queryFn: async () => {
-      const [analytics, gallery] = await Promise.all([
-        adminApi<{
-          events: { created_at: string; language: string | null }[];
-          inquiries: number;
-        }>("/api/admin/analytics"),
-        supabase
-          .from("gallery_images")
-          .select("*", { count: "exact", head: true }),
-      ]);
-      if (gallery.error) throw gallery.error;
+      const analytics = await adminApi<{
+        events: { created_at: string; language: string | null }[];
+        inquiries: number;
+      }>("/api/admin/analytics");
+      // Gallery still uses its legacy Supabase table. Its availability must
+      // not hide the authoritative D1 analytics and inquiry metrics.
+      const { count: galleryCount } = await supabase
+        .from("gallery_images")
+        .select("*", { count: "exact", head: true })
+        .then(({ count, error }) => (error ? { count: 0 } : { count }));
       return {
         views: analytics.events,
         inq: analytics.inquiries,
-        imgs: gallery.count ?? 0,
+        imgs: galleryCount ?? 0,
       };
     },
   });
