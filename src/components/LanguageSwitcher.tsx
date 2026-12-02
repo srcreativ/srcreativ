@@ -47,30 +47,64 @@ let translatorPromise: Promise<void> | undefined;
 function loadTranslator() {
   if (translatorPromise) return translatorPromise;
   translatorPromise = new Promise((resolve, reject) => {
-    const initialise = () => {
-      const host = document.getElementById("google_translate_element");
-      if (!host || !window.google?.translate?.TranslateElement) return;
-      if (!host.querySelector("select.goog-te-combo")) {
-        new window.google.translate.TranslateElement(
-          { pageLanguage: "en", autoDisplay: false },
-          "google_translate_element",
-        );
-      }
+    let settled = false;
+    let attempts = 0;
+    let timeout: number | undefined;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timeout) window.clearTimeout(timeout);
       resolve();
     };
-    if (window.google?.translate) {
-      initialise();
+    const fail = () => {
+      if (settled) return;
+      settled = true;
+      translatorPromise = undefined;
+      reject(new Error("Translation service could not be loaded"));
+    };
+    const initialise = () => {
+      if (settled) return false;
+      const host = document.getElementById("google_translate_element");
+      if (!host || !window.google?.translate?.TranslateElement) return false;
+      try {
+        if (!host.querySelector("select.goog-te-combo")) {
+          new window.google.translate.TranslateElement(
+            {
+              pageLanguage: "en",
+              autoDisplay: false,
+              includedLanguages: languages.map(([code]) => code).join(","),
+            },
+            "google_translate_element",
+          );
+        }
+      } catch {
+        fail();
+        return false;
+      }
+      finish();
+      return true;
+    };
+    const waitForTranslator = () => {
+      if (initialise()) return;
+      attempts += 1;
+      if (attempts < 20) window.setTimeout(waitForTranslator, 250);
+    };
+    window.googleTranslateElementInit = waitForTranslator;
+    timeout = window.setTimeout(fail, 7000);
+    const existing = document.getElementById(
+      "gt-script",
+    ) as HTMLScriptElement | null;
+    if (existing) {
+      waitForTranslator();
       return;
     }
-    window.googleTranslateElementInit = initialise;
-    if (document.getElementById("gt-script")) return;
     const script = document.createElement("script");
     script.id = "gt-script";
     script.src =
       "https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit";
     script.async = true;
-    script.onerror = () =>
-      reject(new Error("Translation service could not be loaded"));
+    script.onload = waitForTranslator;
+    script.onerror = fail;
     document.body.appendChild(script);
   });
   return translatorPromise;

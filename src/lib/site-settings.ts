@@ -76,10 +76,10 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   },
   hero: {
     eyebrow: "Wedding Photography · Films · Aerials",
-    title: "Capturing Your Forever,",
-    highlight: "Frame by Frame",
+    title: "The moments you missed",
+    highlight: "matter too",
     subtitle:
-      "Timeless wedding cinematography and breathtaking drone videography for couples who want their story told like cinema.",
+      "Honest wedding photographs and films, made with an eye for people, place and the pace of the day.",
     primaryCta: "View Portfolio",
     secondaryCta: "Inquire Now",
   },
@@ -87,18 +87,18 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
     label: "The Artist",
     metric: "400+",
     metricLabel: "Weddings filmed",
-    title: "Every love story",
-    highlight: "deserves cinema",
+    title: "Made around",
+    highlight: "your day",
     paragraphs: [
       "SR Studio began with a single camera and a belief: the quiet glances and unplanned laughter matter as much as the grand moments.",
-      "Today our team blends documentary storytelling with cinema-grade cameras, prime lenses and licensed drones, while our approach remains deeply personal. We get to know every couple before the day, so we can capture who you truly are.",
+      "We plan carefully, work quietly and stay responsive to the people in front of the lens. The result feels like your wedding, not a production set.",
     ],
   },
   services: [
     {
       title: "Wedding Photography",
       description:
-        "Full-day coverage from getting ready to the final farewell, with meticulous high-resolution editing.",
+        "Thoughtful coverage from the getting-ready moments through the last goodbye, delivered as a carefully edited gallery.",
       points: [
         "Full-day coverage",
         "High-res edited gallery",
@@ -108,13 +108,13 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
     {
       title: "Cinematic Videography",
       description:
-        "Films that feel like cinema: emotional, intimate and beautifully graded.",
+        "A film that follows the energy of the day, with room for voices, music and the moments between events.",
       points: ["Highlight reels", "Full feature films", "Teaser trailers"],
     },
     {
       title: "Drone & Aerial",
       description:
-        "Breathtaking 4K aerial perspectives of your venue, procession and celebrations.",
+        "Licensed aerial coverage that shows the venue, gathering and movement of the celebration from above.",
       points: ["4K aerial footage", "Venue overviews", "Licensed pilots"],
     },
   ],
@@ -138,15 +138,15 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   inquiry: {
     eyebrow: "Inquire",
     title: "Let's plan your",
-    highlight: "story",
+    highlight: "celebration",
     description:
-      "Share a few details about your wedding and we will craft a tailored proposal, with availability for your date.",
+      "Tell us the date, place and kind of coverage you need. We will reply with availability and a clear proposal.",
     locationLabel: "Event location",
     submitLabel: "Send Inquiry",
   },
   footer: {
-    headline: "Let's Create",
-    highlight: "Magic",
+    headline: "Let's make space for",
+    highlight: "the real moments",
     availability: "Available worldwide for destination weddings",
     copyrightName: SITE.name,
     instagram: "",
