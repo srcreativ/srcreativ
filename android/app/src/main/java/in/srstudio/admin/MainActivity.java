@@ -101,7 +101,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
-    protected void onResume() {
+    public void onResume() {
         super.onResume();
         if (pendingUpdateAssetUrl != null && canInstallUpdates()) {
             String assetUrl = pendingUpdateAssetUrl;
