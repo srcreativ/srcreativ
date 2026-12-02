@@ -17,6 +17,7 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.FileProvider;
 import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.work.Constraints;
 import androidx.work.ExistingWorkPolicy;
@@ -87,6 +88,7 @@ public class MainActivity extends BridgeActivity {
             new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
         insets.setAppearanceLightStatusBars(false);
         insets.setAppearanceLightNavigationBars(false);
+        enableImmersiveMode();
         configureWebView();
         showPermissionEducationIfNeeded();
         scheduleInquiryPolling();
@@ -103,11 +105,33 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        enableImmersiveMode();
         if (pendingUpdateAssetUrl != null && canInstallUpdates()) {
             String assetUrl = pendingUpdateAssetUrl;
             pendingUpdateAssetUrl = null;
             downloadUpdate(assetUrl);
         }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) enableImmersiveMode();
+    }
+
+    /**
+     * The admin shell is a fullscreen workspace. System bars stay hidden while
+     * it is active and can still be revealed temporarily with an edge swipe.
+     */
+    private void enableImmersiveMode() {
+        WindowInsetsControllerCompat insets =
+            new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
+        insets.setSystemBarsBehavior(
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        );
+        insets.hide(
+            WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.navigationBars()
+        );
     }
 
     private void showPermissionEducationIfNeeded() {

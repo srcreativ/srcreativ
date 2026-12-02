@@ -201,16 +201,16 @@
   }
 
   html[data-native-app="true"] header > div {
-    min-height: 4.25rem;
+    min-height: 3.75rem;
   }
 
   html[data-native-app="true"] main {
-    padding-inline: 1rem;
-    padding-block: 1.5rem;
+    padding-inline: 0.75rem;
+    padding-block: 1rem;
   }
 
   html[data-native-app="true"] [aria-label="Admin navigation"] {
-    justify-items: center;
+    max-width: calc(100vw - 6.25rem);
   }
 
   html[data-native-app="true"] [aria-label="Admin navigation"] > a,

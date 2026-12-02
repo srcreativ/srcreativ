@@ -146,7 +146,7 @@ function Admin() {
   return (
     <div className="min-h-screen bg-background text-foreground">
       <header className="border-b border-border bg-background/95 backdrop-blur">
-        <div className="mx-auto flex min-h-16 max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex min-h-14 max-w-[90rem] items-center justify-between gap-2 px-3 py-2 sm:px-4 lg:px-6">
           <Link
             to="/"
             aria-label="Open SR Studio website"
@@ -159,10 +159,10 @@ function Admin() {
               className="size-full"
             />
           </Link>
-          <div className="flex min-w-0 items-center gap-1 sm:gap-2">
+          <div className="flex min-w-0 items-center gap-1">
             <nav
               aria-label="Admin navigation"
-              className="grid grid-cols-4 gap-1 sm:flex sm:items-center"
+              className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto overscroll-contain py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             >
               {ADMIN_NAV.map(({ label, to, icon: Icon }) => (
                 <Link
@@ -207,7 +207,7 @@ function Admin() {
           </div>
         </div>
       </header>
-      <main className="mx-auto max-w-7xl space-y-8 px-6 py-10">
+      <main className="mx-auto max-w-[90rem] space-y-6 px-4 py-6 sm:px-5 sm:py-8 lg:px-6">
         {isLoading ? (
           <p className="text-muted-foreground">Loading…</p>
         ) : !isAdmin ? (
