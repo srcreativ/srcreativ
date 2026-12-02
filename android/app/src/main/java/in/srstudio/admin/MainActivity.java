@@ -1,11 +1,8 @@
 package in.srstudio.admin;
 
 import android.app.AlertDialog;
-import android.app.DownloadManager;
-import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.content.IntentFilter;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -16,6 +13,8 @@ import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.widget.Toast;
 
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.FileProvider;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -33,8 +32,10 @@ import com.google.firebase.messaging.FirebaseMessaging;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -45,8 +46,17 @@ import java.util.concurrent.TimeUnit;
 public class MainActivity extends BridgeActivity {
     private static final String RELEASE_API = "https://api.github.com/repos/srcreativ/srcreativ/releases/latest";
     private static final String APK_FILE_NAME = "sr-studio-admin-update.apk";
+    private static final String UPDATE_CHANNEL_ID = "sr_studio_updates";
+    private static final int UPDATE_NOTIFICATION_ID = 4102;
+    private static final String PREFS = "sr_studio_app_preferences";
+    private static final String KEY_PERMISSION_EDUCATION_SHOWN = "permission_education_v2";
+    private static final String KEY_NOTIFIED_UPDATE_VERSION = "notified_update_version";
+    private static final String EXTRA_SHOW_UPDATE_DIALOG = "show_update_dialog";
     private final ExecutorService updateExecutor = Executors.newSingleThreadExecutor();
-    private long updateDownloadId = -1L;
+    private String pendingUpdateAssetUrl;
+    private AlertDialog downloadProgressDialog;
+    private android.widget.ProgressBar downloadProgressBar;
+    private android.widget.TextView downloadProgressText;
 
     /** Exposes only the explicit update action to the authenticated web UI. */
     private final class AndroidUpdateBridge {
@@ -67,14 +77,6 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    private final BroadcastReceiver downloadReceiver = new BroadcastReceiver() {
-        @Override
-        public void onReceive(Context context, Intent intent) {
-            long completedId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L);
-            if (completedId == updateDownloadId) installDownloadedApk();
-        }
-    };
-
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -86,15 +88,40 @@ public class MainActivity extends BridgeActivity {
         insets.setAppearanceLightStatusBars(false);
         insets.setAppearanceLightNavigationBars(false);
         configureWebView();
-        requestNotificationPermission();
+        showPermissionEducationIfNeeded();
         scheduleInquiryPolling();
-        IntentFilter filter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(downloadReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
-        } else {
-            registerReceiver(downloadReceiver, filter);
+        checkForGithubUpdate(getIntent().getBooleanExtra(EXTRA_SHOW_UPDATE_DIALOG, false));
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent.getBooleanExtra(EXTRA_SHOW_UPDATE_DIALOG, false)) checkForGithubUpdate(true);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (pendingUpdateAssetUrl != null && canInstallUpdates()) {
+            String assetUrl = pendingUpdateAssetUrl;
+            pendingUpdateAssetUrl = null;
+            downloadUpdate(assetUrl);
         }
-        checkForGithubUpdate(false);
+    }
+
+    private void showPermissionEducationIfNeeded() {
+        if (getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEY_PERMISSION_EDUCATION_SHOWN, false)) return;
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_PERMISSION_EDUCATION_SHOWN, true).apply();
+        new AlertDialog.Builder(this)
+            .setTitle("Allow useful permissions")
+            .setMessage(
+                "Notifications let SR Studio Admin show new inquiry and update alerts in your status bar.\n\n" +
+                "Installing updates lets the app open Android's installer after you choose to download a verified SR Studio update."
+            )
+            .setNegativeButton("Not now", null)
+            .setPositiveButton("Continue", (dialog, which) -> requestNotificationPermission())
+            .show();
     }
 
     private void requestNotificationPermission() {
@@ -102,7 +129,15 @@ public class MainActivity extends BridgeActivity {
             && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[] { android.Manifest.permission.POST_NOTIFICATIONS }, 2001);
+        } else {
+            showInstallPermissionEducation(null);
         }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 2001) showInstallPermissionEducation(null);
     }
 
     private void scheduleInquiryPolling() {
@@ -175,7 +210,10 @@ public class MainActivity extends BridgeActivity {
                 String assetUrl = findApkAsset(release.optJSONArray("assets"));
                 if (assetUrl != null && compareVersions(latest, BuildConfig.VERSION_NAME) > 0) {
                     String releaseNotes = releaseNotes(release.optString("body", ""));
-                    runOnUiThread(() -> promptForUpdate(latest, assetUrl, releaseNotes));
+                    runOnUiThread(() -> {
+                        postUpdateAvailableNotification(latest);
+                        if (initiatedByUser) promptForUpdate(latest, assetUrl, releaseNotes);
+                    });
                 } else if (initiatedByUser) {
                     runOnUiThread(() -> Toast.makeText(
                         MainActivity.this,
@@ -211,6 +249,7 @@ public class MainActivity extends BridgeActivity {
             .replaceAll("(?m)^#{1,6}\\s*", "")
             .replaceAll("(?m)^[-*]\\s*", "• ")
             .replaceAll("\\[([^\\]]+)]\\([^\\)]+\\)", "$1")
+            .replaceAll("(?im)^.*full changelog:.*$", "")
             .trim();
         if (notes.isEmpty()) return "Bug fixes and improvements.";
         return notes.length() > 600 ? notes.substring(0, 597).trim() + "…" : notes;
@@ -228,19 +267,168 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void downloadUpdate(String assetUrl) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
+        if (!canInstallUpdates()) {
+            showInstallPermissionEducation(assetUrl);
+            return;
+        }
+        startUpdateDownload(assetUrl);
+    }
+
+    private boolean canInstallUpdates() {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls();
+    }
+
+    private void showInstallPermissionEducation(String assetUrl) {
+        if (canInstallUpdates()) {
+            if (assetUrl != null) startUpdateDownload(assetUrl);
+            return;
+        }
+        pendingUpdateAssetUrl = assetUrl;
+        new AlertDialog.Builder(this)
+            .setTitle("Allow SR Studio updates")
+            .setMessage(
+                "Android needs your approval before this app can open the installer for a future SR Studio update. " +
+                "This is only used after you choose Download in the update screen."
+            )
+            .setNegativeButton("Not now", null)
+            .setPositiveButton("Open settings", (dialog, which) -> {
             Intent settings = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
             settings.setData(Uri.parse("package:" + getPackageName()));
             startActivity(settings);
-            return;
+            })
+            .show();
+    }
+
+    private void startUpdateDownload(String assetUrl) {
+        showDownloadProgressDialog();
+        updateExecutor.execute(() -> {
+            HttpURLConnection connection = null;
+            try {
+                connection = (HttpURLConnection) new URL(assetUrl).openConnection();
+                connection.setConnectTimeout(10000);
+                connection.setReadTimeout(30000);
+                connection.setRequestProperty("Accept", "application/vnd.android.package-archive");
+                int status = connection.getResponseCode();
+                if (status != HttpURLConnection.HTTP_OK) throw new IllegalStateException("Download failed");
+                long totalBytes = connection.getContentLengthLong();
+                File directory = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                if (directory == null) throw new IllegalStateException("Storage unavailable");
+                File apk = new File(directory, APK_FILE_NAME);
+                long received = 0;
+                try (
+                    BufferedInputStream input = new BufferedInputStream(connection.getInputStream());
+                    FileOutputStream output = new FileOutputStream(apk, false)
+                ) {
+                    byte[] buffer = new byte[8192];
+                    int read;
+                    int lastProgress = -1;
+                    while ((read = input.read(buffer)) != -1) {
+                        output.write(buffer, 0, read);
+                        received += read;
+                        int progress = totalBytes > 0 ? (int) Math.min(100, (received * 100) / totalBytes) : -1;
+                        if (progress != lastProgress) {
+                            lastProgress = progress;
+                            updateDownloadProgress(progress);
+                        }
+                    }
+                }
+                updateDownloadProgress(100);
+                runOnUiThread(this::installDownloadedApk);
+            } catch (Exception ignored) {
+                runOnUiThread(() -> {
+                    dismissDownloadProgress();
+                    Toast.makeText(MainActivity.this, "Couldn't download the update. Please try again.", Toast.LENGTH_SHORT).show();
+                });
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+        });
+    }
+
+    private void showDownloadProgressDialog() {
+        android.widget.LinearLayout layout = new android.widget.LinearLayout(this);
+        layout.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int padding = (int) (24 * getResources().getDisplayMetrics().density);
+        layout.setPadding(padding, 0, padding, 0);
+        downloadProgressText = new android.widget.TextView(this);
+        downloadProgressText.setText("Downloading update… 0%");
+        downloadProgressBar = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        downloadProgressBar.setMax(100);
+        downloadProgressBar.setProgress(0);
+        layout.addView(downloadProgressText);
+        layout.addView(downloadProgressBar);
+        downloadProgressDialog = new AlertDialog.Builder(this)
+            .setTitle("Downloading SR Studio update")
+            .setView(layout)
+            .setNegativeButton("Continue in background", null)
+            .setCancelable(false)
+            .show();
+    }
+
+    private void updateDownloadProgress(int progress) {
+        runOnUiThread(() -> {
+            if (downloadProgressBar != null) {
+                downloadProgressBar.setIndeterminate(progress < 0);
+                if (progress >= 0) downloadProgressBar.setProgress(progress);
+            }
+            if (downloadProgressText != null)
+                downloadProgressText.setText(progress >= 0 ? "Downloading update… " + progress + "%" : "Downloading update…");
+            postUpdateProgressNotification(progress);
+        });
+    }
+
+    private void dismissDownloadProgress() {
+        if (downloadProgressDialog != null && downloadProgressDialog.isShowing()) downloadProgressDialog.dismiss();
+        downloadProgressDialog = null;
+        downloadProgressBar = null;
+        downloadProgressText = null;
+    }
+
+    private void postUpdateAvailableNotification(String version) {
+        if (!canPostNotifications()) return;
+        String lastVersion = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_NOTIFIED_UPDATE_VERSION, "");
+        if (version.equals(lastVersion)) return;
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_NOTIFIED_UPDATE_VERSION, version).apply();
+        Intent intent = new Intent(this, MainActivity.class).putExtra(EXTRA_SHOW_UPDATE_DIALOG, true);
+        android.app.PendingIntent pendingIntent = android.app.PendingIntent.getActivity(
+            this, 7001, intent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE
+        );
+        NotificationCompat.Builder notification = new NotificationCompat.Builder(this, UPDATE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_sr_studio_launcher)
+            .setContentTitle("SR Studio update available")
+            .setContentText("Version " + version + " is ready. Tap to see what’s new.")
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT);
+        NotificationManagerCompat.from(this).notify(UPDATE_NOTIFICATION_ID, notification.build());
+    }
+
+    private void postUpdateProgressNotification(int progress) {
+        if (!canPostNotifications()) return;
+        NotificationCompat.Builder notification = new NotificationCompat.Builder(this, UPDATE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_sr_studio_launcher)
+            .setContentTitle("Downloading SR Studio update")
+            .setContentText(progress >= 0 ? progress + "% complete" : "Downloading…")
+            .setOnlyAlertOnce(true)
+            .setOngoing(progress >= 0 && progress < 100)
+            .setProgress(100, Math.max(progress, 0), progress < 0)
+            .setPriority(NotificationCompat.PRIORITY_LOW);
+        NotificationManagerCompat.from(this).notify(UPDATE_NOTIFICATION_ID, notification.build());
+    }
+
+    private boolean canPostNotifications() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) return false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            android.app.NotificationChannel channel = new android.app.NotificationChannel(
+                UPDATE_CHANNEL_ID, "App updates", android.app.NotificationManager.IMPORTANCE_DEFAULT
+            );
+            channel.setDescription("SR Studio Admin update availability and download progress");
+            getSystemService(android.app.NotificationManager.class).createNotificationChannel(channel);
         }
-        DownloadManager.Request request = new DownloadManager.Request(Uri.parse(assetUrl));
-        request.setTitle("SR Studio Admin update");
-        request.setDescription("Downloading update");
-        request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-        request.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, APK_FILE_NAME);
-        DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-        updateDownloadId = manager.enqueue(request);
+        return true;
     }
 
     private void installDownloadedApk() {
@@ -251,6 +439,8 @@ public class MainActivity extends BridgeActivity {
             .setDataAndType(uri, "application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        dismissDownloadProgress();
+        NotificationManagerCompat.from(this).cancel(UPDATE_NOTIFICATION_ID);
         startActivity(install);
     }
 
@@ -273,7 +463,6 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
-        try { unregisterReceiver(downloadReceiver); } catch (IllegalArgumentException ignored) { }
         updateExecutor.shutdownNow();
         super.onDestroy();
     }
