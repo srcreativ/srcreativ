@@ -16,8 +16,8 @@ SR Studio is a production wedding-photography portfolio, owner admin workspace, 
 ### Public website
 
 - Cinematic, responsive portfolio with photography, film, drone and pre-wedding galleries.
-- Service pages, testimonials, artist story, social links, enquiry form and multilingual controls.
-- Validated wedding enquiry form; submissions are stored in Cloudflare D1.
+- Service pages, testimonials, artist story, social links, inquiry form and multilingual controls.
+- Validated wedding inquiry form; submissions are stored in Cloudflare D1.
 - Search and sharing essentials: metadata, structured data, `robots.txt`, sitemap and `security.txt`.
 - Progressive web app manifest and install prompt.
 
@@ -26,7 +26,7 @@ SR Studio is a production wedding-photography portfolio, owner admin workspace, 
 - Authenticated, role-gated `/admin` area with gallery, tracking, calendar, inquiry inbox, activity log, security, VDP/Hall of Fame and site-settings sections.
 - No-code content controls for brand copy, calls to action, testimonials, links, palette, typography scale, section visibility/order and landing-page media.
 - Gallery upload, preview, selection and bulk deletion workflows.
-- Booking calendar and enquiry/analytics views.
+- Booking calendar and inquiry/analytics views.
 - Encrypted owner guide rendered as Markdown only after local, authenticated browser decryption.
 - Vulnerability-disclosure workflow, recognition records and PDF certificate generation.
 
@@ -35,7 +35,7 @@ SR Studio is a production wedding-photography portfolio, owner admin workspace, 
 - Cloudflare Worker deployment with D1-backed inquiry storage, status endpoint and Worker observability.
 - Security headers including CSP, anti-clickjacking, permissions policy and no-store handling for admin/auth routes.
 - Capacitor Android admin shell with SR Studio splash/branding, edge-to-edge mobile layout and GitHub Release self-update prompt.
-- Background Android enquiry polling with an opt-in status-bar notification. Android schedules this work, so delivery is delayed and battery/network dependent; Firebase Cloud Messaging would be needed for immediate push.
+- Background Android inquiry polling with an opt-in status-bar notification. Android schedules this work, so delivery is delayed and battery/network dependent; Firebase Cloud Messaging would be needed for immediate push.
 - GitHub Actions builds a signed release APK from `android-vX.Y.Z` tags.
 
 ```bash

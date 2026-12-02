@@ -33,7 +33,6 @@ import {
   ChevronDown,
   FileText,
   Settings,
-  CalendarDays,
   ExternalLink,
   MessageSquare,
 } from "lucide-react";
@@ -105,7 +104,6 @@ async function withUploadTimeout<T>(operation: Promise<T>): Promise<T> {
 const ADMIN_NAV = [
   { label: "Gallery", to: "/admin/gallery", icon: ImageIcon },
   { label: "Tracking", to: "/admin/track", icon: Eye },
-  { label: "Calendar", to: "/admin/calendar", icon: CalendarDays },
   { label: "Inbox", to: "/admin/inbox", icon: MessageSquare },
   { label: "Logs", to: "/admin/log", icon: FileText },
   { label: "Security", to: "/admin/security", icon: ShieldAlert },
@@ -2400,10 +2398,20 @@ export function Analytics() {
 
   return (
     <section className="max-w-6xl">
-      <h2 className="mb-5 text-2xl font-medium tracking-tight text-[#f5d696]">
-        Analytics{" "}
-        <span className="text-base text-muted-foreground">(last 30 days)</span>
-      </h2>
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-2xl font-medium tracking-tight text-[#f5d696]">
+          Analytics{" "}
+          <span className="text-base text-muted-foreground">
+            (last 30 days)
+          </span>
+        </h2>
+        <Link
+          to="/admin/calendar"
+          className="rounded-full border border-[#d8b76c]/50 px-4 py-2 text-xs font-medium uppercase tracking-[0.14em] text-[#f5d696] transition hover:bg-[#d8b76c]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#d8b76c]"
+        >
+          Open calendar
+        </Link>
+      </div>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Stat
           icon={Eye}

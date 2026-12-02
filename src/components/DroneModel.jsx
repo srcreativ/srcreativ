@@ -409,18 +409,17 @@ export default function DronePage() {
 
     visibilityObserver.observe(container);
 
-    const clock = new THREE.Clock();
+    const timer = new THREE.Timer();
+    timer.connect(document);
     let elapsed = 0;
 
-    function animate() {
+    function animate(timestamp) {
       if (disposed) return;
 
       animationId = requestAnimationFrame(animate);
 
-      // Read the clock only ONCE per frame. getElapsedTime() itself
-      // advances the clock; calling getDelta() immediately afterward
-      // returned ~0 and effectively stopped the rotor animation.
-      const delta = Math.min(clock.getDelta(), 0.05);
+      timer.update(timestamp);
+      const delta = Math.min(timer.getDelta(), 0.05);
       elapsed += delta;
       const targetSpeed = isVisible ? 28 : 0;
 
@@ -461,6 +460,7 @@ export default function DronePage() {
       disposed = true;
 
       cancelAnimationFrame(animationId);
+      timer.dispose();
       observer.disconnect();
       visibilityObserver.disconnect();
 

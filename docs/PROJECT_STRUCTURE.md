@@ -91,7 +91,7 @@ srcreativ/
 │   │   └── vdp-settings.ts           # Vulnerability-disclosure defaults/types.
 │   ├── routes/                       # File-based TanStack routes.
 │   │   ├── __root.tsx                # Document shell, global metadata and root UI.
-│   │   ├── index.tsx                 # Public SR Studio website and enquiry form.
+│   │   ├── index.tsx                 # Public SR Studio website and inquiry form.
 │   │   ├── auth.tsx                  # Owner sign-in screen.
 │   │   ├── vulnerability-disclosure.tsx # Public vulnerability-disclosure page.
 │   │   ├── _authenticated/           # Authenticated route boundary.
